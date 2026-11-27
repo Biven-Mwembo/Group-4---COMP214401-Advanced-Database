@@ -1,45 +1,19 @@
 -- ============================================================================
--- COMP214 - Enterprise eCommerce Database Design (Online Bookstore)
--- CONSOLIDATED ORACLE TABLE CREATION SCRIPT - v4.2 (SHIPPED_DATE + REVIEW_ID)
--- Source: COMP214_Project_Report.docx, Section 3.5 Data Dictionary; 
---              revised per professor-approved BOOKS/AUTHORS M:N design
--- Target: Oracle Database 26ai / compatible Autonomous AI Database
--- Revised: 2026-11-17
+-- Project          : Enterprise eCommerce Database Design (Online Bookstore)
+-- Course           : COMP214401 - Advanced Database Concepts
+-- Group 4 Members  : Junylou Daniel, Ndjadi Mwembo, Liam Jackson
+-- 
+-- CONSOLIDATED ORACLE TABLE CREATION SCRIPT - v5.1
+-- Source   : Enterprise eCommerce DDD
+-- Target   : Oracle Database 26ai / compatible Autonomous AI Database
+-- Revised  : 2026-11-17
 -- ============================================================================
--- PURPOSE: Create the 12 revised tables, including PK, FK,
+-- PURPOSE: Create the 14 revised tables, including PK, FK,
 --          UNIQUE, NOT NULL, and CHECK constraints.
 -- DOES NOT: import CSV data; create PL/SQL packages/triggers; generate embeddings;
 --           create sequences or B-tree/HNSW indexes; supply a data-load script.
 -- NOTE: Execute while connected as the intended schema owner, preferably on an
 --       empty project schema. Running again without dropping tables will error.
---
--- ASSUMPTIONS WHERE THE DDD IS INCOMPLETE:
---  1. CUSTOMERS address, city, province = VARCHAR2(200), VARCHAR2(100),
---     VARCHAR2(100) respectively; DDD did not specify lengths.
---  2. BOOKS.created_at/updated_at are DATE, nullable, per data dictionary.
---  3. RETURNS.quantity is nullable because DDD labels CHECK > 0 but not NOT NULL.
---     Return reason is constrained to the six DDD labels.
---  4. Unit_price is constrained > 0 (DDD calls it mandatory; business rule
---     inferred). Remove CHECK if your team requires zero-priced promotional items.
---  5. EMBEDDING_LOG supports either a BOOKS or REVIEWS source using exactly
---     one populated foreign key (BOOK_ID XOR REVIEW_ID).
---  6. Sequence naming follows SEQ_<TABLE/ENTITY>_ID. The master seed script
---     creates/synchronizes sequences and configures PK defaults after loading.
---     No automatic key generation is set up here: the DDD calls for sequences
---     and a BOOKS insert trigger, to be implemented in separate scripts.
---  7. Actual dataset import may require a source-book-to-book-ID mapping and
---     revisiting ISBN NOT NULL depending on dataset completeness.
---  8. ORDER_STATUS has six named examples; source data must provide >=5 lookup
---     rows. Return status literals are case-sensitive.
---  9. Per professor confirmation, BOOKS and AUTHORS have an M:N relationship.
---     BOOKS.author_id is removed, and BOOK_AUTHORS is the junction table.
--- 10. To preserve the assignment limit of 12 tables, RETURN_REASONS has been
---     removed and RETURNS.return_reason is a required text attribute.
--- 11. Return reasons follow the DDD controlled list; update the ERD,
---     data dictionary, seed CSV, and process_return package interface.
--- 12. ORDERS.shipped_date is nullable until shipment, and must be >= order_date.
--- 13. This script is for a NEW/EMPTY schema. It does not migrate existing
---     tables; if the old schema is present, plan a safe migration separately.
 -- ============================================================================
 
 -- 01. LOOKUP: CATEGORIES
@@ -67,7 +41,7 @@ CREATE TABLE authors (
     country     VARCHAR2(50)
 );
 
--- 04. BOOKS (text + vector)
+-- 04. BOOKS (text; vectors stored in BOOK_EMBEDDINGS)
 CREATE TABLE books (
     book_id                 NUMBER CONSTRAINT pk_books PRIMARY KEY,
     isbn                    VARCHAR2(13) NOT NULL,
@@ -78,7 +52,6 @@ CREATE TABLE books (
     price                   NUMBER(8,2) NOT NULL,
     stock_qty               NUMBER NOT NULL,
     description             CLOB,
-    description_embedding   VECTOR(384, FLOAT32),
     created_at              DATE,
     updated_at              DATE,
     CONSTRAINT uq_books_isbn UNIQUE (isbn),
@@ -123,13 +96,14 @@ CREATE TABLE orders (
     status_id          NUMBER NOT NULL,
     order_date         DATE NOT NULL,
     shipped_date       DATE,
+    delivered_date     DATE,
     total_amount       NUMBER(10,2),
     shipping_address   VARCHAR2(200),
     CONSTRAINT fk_orders_customer FOREIGN KEY (customer_id) REFERENCES customers(customer_id),
     CONSTRAINT fk_orders_status FOREIGN KEY (status_id) REFERENCES order_status(status_id),
     CONSTRAINT ck_orders_total CHECK (total_amount >= 0),
-    CONSTRAINT ck_orders_shipped_date CHECK (shipped_date IS NULL OR shipped_date >= order_date)
-);
+    CONSTRAINT ck_orders_shipped_date CHECK (shipped_date IS NULL OR shipped_date >= order_date),
+    CONSTRAINT ck_orders_delivered_date CHECK (delivered_date IS NULL OR (shipped_date IS NOT NULL AND delivered_date >= shipped_date)));
 
 -- 08. ORDER_ITEMS
 CREATE TABLE order_items (
@@ -162,7 +136,7 @@ CREATE TABLE returns (
     CONSTRAINT ck_returns_status CHECK (return_status IN ('Requested','Approved','Rejected','Refunded'))
 );
 
--- 10. REVIEWS (text + vector)
+-- 10. REVIEWS (text; vectors stored in REVIEW_EMBEDDINGS)
 CREATE TABLE reviews (
     review_id         NUMBER CONSTRAINT pk_reviews PRIMARY KEY,
     book_id           NUMBER NOT NULL,
@@ -170,13 +144,37 @@ CREATE TABLE reviews (
     rating            NUMBER(1),
     review_text       CLOB,
     review_date       DATE,
-    review_embedding  VECTOR(384, FLOAT32),
     CONSTRAINT fk_reviews_book FOREIGN KEY (book_id) REFERENCES books(book_id),
     CONSTRAINT fk_reviews_customer FOREIGN KEY (customer_id) REFERENCES customers(customer_id),
     CONSTRAINT ck_reviews_rating CHECK (rating BETWEEN 1 AND 5)
 );
 
--- 11. PRICE_AUDIT
+-- 11. BOOK_EMBEDDINGS: one current description embedding per book.
+-- The model name is retained with each vector; vector length matches all-MiniLM-L12-v2.
+CREATE TABLE book_embeddings (
+    book_embedding_id NUMBER CONSTRAINT pk_book_embeddings PRIMARY KEY,
+    book_id           NUMBER NOT NULL,
+    model_name        VARCHAR2(100) NOT NULL,
+    embedding_vector  VECTOR(384, FLOAT32) NOT NULL,
+    created_at        TIMESTAMP DEFAULT SYSTIMESTAMP NOT NULL,
+    updated_at        TIMESTAMP,
+    CONSTRAINT fk_book_embeddings_book FOREIGN KEY (book_id) REFERENCES books(book_id),
+    CONSTRAINT uq_book_embeddings_book UNIQUE (book_id)
+);
+
+-- 12. REVIEW_EMBEDDINGS: one current review-text embedding per review.
+CREATE TABLE review_embeddings (
+    review_embedding_id NUMBER CONSTRAINT pk_review_embeddings PRIMARY KEY,
+    review_id          NUMBER NOT NULL,
+    model_name         VARCHAR2(100) NOT NULL,
+    embedding_vector   VECTOR(384, FLOAT32) NOT NULL,
+    created_at         TIMESTAMP DEFAULT SYSTIMESTAMP NOT NULL,
+    updated_at         TIMESTAMP,
+    CONSTRAINT fk_review_embeddings_review FOREIGN KEY (review_id) REFERENCES reviews(review_id),
+    CONSTRAINT uq_review_embeddings_review UNIQUE (review_id)
+);
+
+-- 13. PRICE_AUDIT
 CREATE TABLE price_audit (
     audit_id    NUMBER CONSTRAINT pk_price_audit PRIMARY KEY,
     book_id     NUMBER NOT NULL,
@@ -187,7 +185,7 @@ CREATE TABLE price_audit (
     CONSTRAINT fk_price_audit_book FOREIGN KEY (book_id) REFERENCES books(book_id)
 );
 
--- 12. EMBEDDING_LOG: one source record per event, either BOOKS or REVIEWS
+-- 14. EMBEDDING_LOG: one source record per event, either BOOKS or REVIEWS
 CREATE TABLE embedding_log (
     log_id        NUMBER CONSTRAINT pk_embedding_log PRIMARY KEY,
     book_id       NUMBER,
@@ -206,30 +204,14 @@ CREATE TABLE embedding_log (
     )
 );
 
--- VALIDATION: ensure all 12 tables were created in the current schema.
+-- VALIDATION: ensure all 14 tables were created in the current schema.
 SELECT table_name
 FROM user_tables
 WHERE table_name IN (
     'CATEGORIES','ORDER_STATUS','AUTHORS','BOOKS','BOOK_AUTHORS',
     'CUSTOMERS','ORDERS','ORDER_ITEMS','RETURNS','REVIEWS',
-    'PRICE_AUDIT','EMBEDDING_LOG'
+    'PRICE_AUDIT','EMBEDDING_LOG','BOOK_EMBEDDINGS','REVIEW_EMBEDDINGS'
 )
 ORDER BY table_name;
 
-SELECT COUNT(*) AS created_table_count
-FROM user_tables
-WHERE table_name IN (
-    'CATEGORIES','ORDER_STATUS','AUTHORS','BOOKS','BOOK_AUTHORS',
-    'CUSTOMERS','ORDERS','ORDER_ITEMS','RETURNS','REVIEWS',
-    'PRICE_AUDIT','EMBEDDING_LOG'
-);
--- Expected: CREATED_TABLE_COUNT = 12 (when run in an empty project schema).
--- IMPORTANT: A foreign key does not, by itself, ensure every BOOKS row has
--- at least one BOOK_AUTHORS row. Validate this after loading the dataset:
-SELECT COUNT(*) AS books_without_authors
-FROM books b
-WHERE NOT EXISTS (
-    SELECT 1 FROM book_authors ba WHERE ba.book_id = b.book_id
-);
--- Expected: 0 once the author mapping has been loaded.
 -- END OF CONSOLIDATED TABLE CREATION SCRIPT.
